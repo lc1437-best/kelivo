@@ -80,6 +80,27 @@ bool _isConversationBoundEntry(SidebarEntry entry) =>
     entry == SidebarEntry.favorites ||
     entry == SidebarEntry.search;
 
+/// Keeps a mobile control mounted and laid out while making it inert and
+/// visibly subdued. Used for controls that do not apply in the current drawer
+/// mode so switching modes never changes the top area's geometry.
+class _MobileDisabled extends StatelessWidget {
+  const _MobileDisabled({required this.disabled, required this.child});
+
+  final bool disabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      ignoring: disabled,
+      child: ExcludeSemantics(
+        excluding: disabled,
+        child: Opacity(opacity: disabled ? .45 : 1, child: child),
+      ),
+    );
+  }
+}
+
 class SideDrawer extends StatefulWidget {
   const SideDrawer({
     super.key,
@@ -1238,7 +1259,11 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   Future<void> _handleMobileNewChat() async {
-    if (_isDesktop || _mobileCommitInFlight) return;
+    if (_isDesktop ||
+        _mobileCommitInFlight ||
+        _mobileMode == _MobileDrawerMode.assistants) {
+      return;
+    }
     _mobileCommitInFlight = true;
     try {
       final committed = await _commitMobilePreviewIfNeeded();
@@ -1250,12 +1275,16 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   Future<void> _handleMobileSelectConversation(String id) async {
-    if (_isDesktop || _mobileCommitInFlight) return;
+    if (_isDesktop ||
+        _mobileCommitInFlight ||
+        _mobileMode == _MobileDrawerMode.assistants) {
+      return;
+    }
     _mobileCommitInFlight = true;
     try {
       final committed = await _commitMobilePreviewIfNeeded();
       if (!mounted || !committed) return;
-      widget.onSelectConversation?.call(id, closeDrawer: true);
+      await widget.onSelectConversation?.call(id, closeDrawer: true);
     } finally {
       _mobileCommitInFlight = false;
     }
@@ -1538,6 +1567,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final textBase = cs.onSurface; // 纯黑（白天），夜间自动适配
+    final l10n = AppLocalizations.of(context)!;
     final ap = context.watch<AssistantProvider>();
     final currentAssistantId = ap.currentAssistantId;
     if (_isDesktop) {
@@ -1681,14 +1711,16 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
       settings,
       allowCreation: widget.onOpenCreation != null,
     );
-    // History/search/favorites target the active conversation list; hide them
-    // while the mobile drawer shows the assistant picker or a preview.
-    final mobileEntries = mobileAwayFromConversations
+    // Keep every top entry mounted in every mode. Conversation-bound entries
+    // stay in place and are disabled/dimmed outside conversations instead of
+    // being removed, so switching modes never shifts the layout.
+    final mobileEntries = allMobileEntries;
+    final disabledMobileEntries = mobileAwayFromConversations
         ? {
-            for (final entry in allMobileEntries.entries)
-              if (!_isConversationBoundEntry(entry.key)) entry.key: entry.value,
+            for (final entry in allMobileEntries.keys)
+              if (_isConversationBoundEntry(entry)) entry,
           }
-        : allMobileEntries;
+        : const <SidebarEntry>{};
 
     final banner = _buildBackupReminderBanner(
       context,
@@ -1755,7 +1787,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
             )
           : MobileSidebarSearch(
               key: const ValueKey('sidebar-search-header'),
-              hint: AppLocalizations.of(context)!.conversationSearchHint,
+              hint: l10n.conversationSearchHint,
               centered: settings.centerMobileSidebarSearch,
               onTap: _openSearch,
               actions: [
@@ -1770,15 +1802,20 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     final assistant = showAssistant && !useTabs
         ? _SidebarAssistantHeader(
             key: _assistantTileKey,
-            assistant: _isDesktop ? ap.currentAssistant : headerAssistant,
-            fallbackName: widget.assistantName,
+            assistant: mobileAssistantList ? null : headerAssistant,
+            fallbackName: mobileAssistantList
+                ? l10n.sideDrawerChooseAssistantTitle
+                : widget.assistantName,
             desktop: _isDesktop,
             embedded: widget.embedded,
-            loading: loadingAssistantIds.contains(headerAssistantId),
+            loading:
+                !mobileAssistantList &&
+                loadingAssistantIds.contains(headerAssistantId),
             belowList: !_isDesktop && assistantBelow,
             expanded: _isDesktop ? _assistantsExpanded : mobileAssistantList,
+            showAvatar: !mobileAssistantList,
             onTap: _toggleAssistantPicker,
-            onLongPress: headerAssistantId != null
+            onLongPress: !mobileAssistantList && headerAssistantId != null
                 ? () => _openAssistantSettings(headerAssistantId)
                 : null,
           )
@@ -1867,25 +1904,29 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
                   child: banner,
                 ),
                 // New Chat belongs to the assistant currently being viewed. In
-                // preview it stays tappable and commits that assistant first.
-                newChat:
-                    widget.onNewConversation != null &&
-                        _mobileMode != _MobileDrawerMode.assistants
-                    ? MobileSidebarNewChat(
-                        key: const ValueKey('mobile-new-chat'),
-                        onTap: () => unawaited(_handleMobileNewChat()),
+                // preview it stays tappable and commits that assistant first;
+                // the assistant picker keeps its slot but disables it.
+                newChat: widget.onNewConversation != null
+                    ? _MobileDisabled(
+                        disabled: _mobileMode == _MobileDrawerMode.assistants,
+                        child: MobileSidebarNewChat(
+                          key: const ValueKey('mobile-new-chat'),
+                          onTap: () => unawaited(_handleMobileNewChat()),
+                        ),
                       )
                     : null,
                 blocks: {
-                  // Search, history and favorites all act on the active
-                  // assistant's conversations, so they are hidden while the
-                  // drawer shows the assistant picker or a preview.
-                  if (!mobileAwayFromConversations)
-                    SidebarBlock.search: Padding(
-                      key: _mobileBlockKeys[SidebarBlock.search],
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                  // Search, history and favorites stay mounted in every mode so
+                  // the top area never shifts. Outside conversations they are
+                  // disabled and dimmed instead of being removed.
+                  SidebarBlock.search: Padding(
+                    key: _mobileBlockKeys[SidebarBlock.search],
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                    child: _MobileDisabled(
+                      disabled: mobileAwayFromConversations,
                       child: search,
                     ),
+                  ),
                   if (!_selectionMode &&
                       layout.style == SidebarStyle.list &&
                       (settings.showSidebarCustomizeInMore ||
@@ -1895,6 +1936,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
                     SidebarBlock.entries: MobileSidebarEntries(
                       key: _mobileBlockKeys[SidebarBlock.entries],
                       entries: mobileEntries,
+                      disabledEntries: disabledMobileEntries,
                       onOpen: _openMobileEntry,
                       creationSelected: widget.creationSelected,
                     ),
@@ -3308,9 +3350,10 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
         selected: _selectedConversationIds.contains(tile.chat.id),
         onToggleSelect: () => _toggleConversationSelected(tile.chat.id),
         onTap: () {
-          if (!_isDesktop && _mobileMode == _MobileDrawerMode.preview) {
-            // Opening a conversation from a preview commits the previewed
-            // assistant first and always closes the drawer.
+          if (!_isDesktop) {
+            // Mobile always commits through the drawer handler: previews are
+            // applied first and the drawer waits for the host to finish the
+            // switch before closing.
             unawaited(_handleMobileSelectConversation(tile.chat.id));
             return;
           }
@@ -4226,13 +4269,14 @@ class _SidebarAssistantHeader extends StatefulWidget {
     required this.loading,
     required this.belowList,
     required this.expanded,
+    this.showAvatar = true,
     required this.onTap,
     this.onLongPress,
   });
 
   final Assistant? assistant;
   final String fallbackName;
-  final bool desktop, embedded, loading, belowList, expanded;
+  final bool desktop, embedded, loading, belowList, expanded, showAvatar;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -4268,11 +4312,23 @@ class _SidebarAssistantHeaderState extends State<_SidebarAssistantHeader> {
           padding: const EdgeInsets.fromLTRB(4, 6, 12, 6),
           child: Row(
             children: [
-              AssistantAvatar(
-                assistant: widget.assistant,
-                fallbackName: widget.fallbackName,
-                size: 32,
-              ),
+              if (widget.showAvatar)
+                AssistantAvatar(
+                  assistant: widget.assistant,
+                  fallbackName: widget.fallbackName,
+                  size: 32,
+                )
+              else
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: cs.primary.withValues(alpha: 0.12),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(Lucide.Bot, size: 18, color: cs.primary),
+                ),
               const SizedBox(width: 16),
               Expanded(
                 child: Text(

@@ -96,11 +96,13 @@ class MobileSidebarEntries extends StatefulWidget {
     super.key,
     required this.entries,
     required this.onOpen,
+    this.disabledEntries = const <SidebarEntry>{},
     this.creationSelected = false,
   });
 
   final Map<SidebarEntry, SidebarVisibility> entries;
   final ValueChanged<SidebarEntry> onOpen;
+  final Set<SidebarEntry> disabledEntries;
   final bool creationSelected;
 
   @override
@@ -132,6 +134,7 @@ class _MobileSidebarEntriesState extends State<MobileSidebarEntries> {
       icon: entry.icon,
       label: entry.label(l10n),
       muted: nested,
+      enabled: !widget.disabledEntries.contains(entry),
       selected: entry == SidebarEntry.media && widget.creationSelected,
       unread: entry == SidebarEntry.media && !settings.mediaEntrySeen,
       onTap: () => widget.onOpen(entry),
@@ -229,6 +232,7 @@ class _EntryRow extends StatelessWidget {
     this.onLongPress,
     this.trailing,
     this.muted = false,
+    this.enabled = true,
     this.selected = false,
     this.unread = false,
   });
@@ -238,12 +242,14 @@ class _EntryRow extends StatelessWidget {
   final VoidCallback onTap;
   final ValueChanged<BuildContext>? onLongPress;
   final Widget? trailing;
-  final bool muted, selected, unread;
+  final bool muted, enabled, selected, unread;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final color = selected
+    final color = !enabled
+        ? cs.onSurface.withValues(alpha: .45)
+        : selected
         ? cs.primary
         : muted
         ? cs.onSurfaceVariant
@@ -251,16 +257,18 @@ class _EntryRow extends StatelessWidget {
     return SizedBox(
       height: 40,
       child: IosCardPress(
-        focusable: true,
-        baseColor: selected
+        focusable: enabled,
+        baseColor: enabled && selected
             ? cs.primary.withValues(
                 alpha: cs.brightness == Brightness.dark ? .16 : .12,
               )
             : Colors.transparent,
         padding: const EdgeInsets.symmetric(horizontal: 14),
         borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        onLongPress: onLongPress == null ? null : () => onLongPress!(context),
+        onTap: enabled ? onTap : null,
+        onLongPress: enabled && onLongPress != null
+            ? () => onLongPress!(context)
+            : null,
         child: Row(
           children: [
             SidebarEntryGlyph(

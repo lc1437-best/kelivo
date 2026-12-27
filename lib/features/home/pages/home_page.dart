@@ -1410,11 +1410,11 @@ class _HomePageState extends State<HomePage>
         modelDisplay: modelDisplay,
         onToggleDrawer: () => _drawerController.toggle(),
         onDismissKeyboard: _controller.dismissKeyboard,
-        onSelectConversation: (id) {
+        onSelectConversation: (id) async {
           _openChatSurface(
             resumeReading: id == _controller.currentConversation?.id,
           );
-          _controller.switchConversationAnimated(id);
+          await _controller.switchConversationAnimated(id);
         },
         onNewConversation: () async {
           await _controller.createNewConversationAnimated();

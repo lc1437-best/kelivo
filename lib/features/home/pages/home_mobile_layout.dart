@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform;
 import 'package:provider/provider.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import '../../../l10n/app_localizations.dart';
@@ -62,7 +63,7 @@ class HomeMobileScaffold extends StatelessWidget {
   final String? modelDisplay;
   final VoidCallback onToggleDrawer;
   final VoidCallback onDismissKeyboard;
-  final void Function(String id) onSelectConversation;
+  final FutureOr<void> Function(String id) onSelectConversation;
   final VoidCallback onNewConversation;
   final VoidCallback onOpenMiniMap;
   final Future<void> Function() onCreateNewConversation;
@@ -105,8 +106,8 @@ class HomeMobileScaffold extends StatelessWidget {
           drawerController.close();
           return onOpenSearchResult(conversationId, messageId, surfaceKey);
         },
-        onSelectConversation: (id, {closeDrawer = true}) {
-          onSelectConversation(id);
+        onSelectConversation: (id, {closeDrawer = true}) async {
+          await onSelectConversation(id);
           if (closeDrawer) drawerController.close();
         },
         onNewConversation: ({closeDrawer = true}) async {

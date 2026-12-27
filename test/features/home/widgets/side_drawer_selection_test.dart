@@ -265,7 +265,8 @@ void main() {
       final opened = tester.getRect(list);
       await tester.pumpAndSettle();
       expect(tester.getRect(list), opened);
-      await tester.tap(find.text(name).hitTestable().first);
+      final l10n = AppLocalizations.of(context)!;
+      await tester.tap(find.text(l10n.sideDrawerChooseAssistantTitle).hitTestable());
       await tester.pumpAndSettle();
       expect(list, findsNothing);
       expect(tester.takeException(), isNull);

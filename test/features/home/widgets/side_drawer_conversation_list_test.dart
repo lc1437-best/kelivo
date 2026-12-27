@@ -15,6 +15,7 @@ import 'package:Kelivo/core/models/conversation.dart';
 import 'package:Kelivo/core/models/sidebar_layout.dart';
 import 'package:Kelivo/features/home/widgets/side_drawer.dart';
 import 'package:Kelivo/features/home/widgets/mobile_sidebar_entries.dart';
+import 'package:Kelivo/features/home/widgets/mobile_sidebar_search.dart';
 import 'package:Kelivo/features/home/widgets/mobile_sidebar_profile_sheet.dart';
 import 'package:Kelivo/features/home/widgets/sidebar_user_bar.dart';
 import 'package:Kelivo/features/search/controllers/conversation_search_controller.dart';
@@ -251,7 +252,9 @@ void main() {
                   modelDisplay: null,
                   onToggleDrawer: mobileDrawer.toggle,
                   onDismissKeyboard: () {},
-                  onSelectConversation: (id) => onSelectConversation?.call(id),
+                  onSelectConversation: (id) async {
+                    await onSelectConversation?.call(id);
+                  },
                   onNewConversation: () {},
                   onOpenMiniMap: () {},
                   onCreateNewConversation: () async {
@@ -544,13 +547,14 @@ void main() {
 
         await tester.tap(find.text('First'));
         await tester.pumpAndSettle();
-        // Current-assistant header and its expanded list row both show a dot.
-        expect(assistantLoadingDots('First'), findsNWidgets(2));
+        // The neutral picker header no longer duplicates the active assistant;
+        // the loading dot appears only on its list row.
+        expect(assistantLoadingDots('First'), findsOneWidget);
         expect(assistantLoadingDots('Second'), findsOneWidget);
         await tester.runAsync(() => assistants.setCurrentAssistant(second));
         await tester.pumpAndSettle();
         expect(assistantLoadingDots('First'), findsOneWidget);
-        expect(assistantLoadingDots('Second'), findsNWidgets(2));
+        expect(assistantLoadingDots('Second'), findsOneWidget);
 
         loading.value = {firstTopic.id};
         await tester.pump();
@@ -571,6 +575,7 @@ void main() {
   testWidgets(
     'mobile assistant picker is exclusive and previews without switching the active assistant',
     (tester) async {
+      final semanticsHandle = tester.ensureSemantics();
       final service = createService();
       late SettingsProvider settings;
       late AssistantProvider assistants;
@@ -629,7 +634,8 @@ void main() {
       expect(find.text(l10n.conversationSearchHint), findsOneWidget);
 
       // Opening the active assistant's picker replaces the conversation list:
-      // it is an exclusive mode, not an inline expansion.
+      // it is an exclusive mode, not an inline expansion. The top entries stay
+      // mounted but are disabled and excluded from semantics.
       await tester.tap(find.text('Current'));
       await tester.pumpAndSettle();
       expect(
@@ -638,9 +644,26 @@ void main() {
       );
       expect(find.text('Current topic'), findsNothing);
       expect(find.text('Unbound topic'), findsNothing);
-      expect(find.text(l10n.conversationSearchHint), findsNothing);
-      expect(find.bySemanticsLabel(l10n.sideDrawerHistory), findsNothing);
-      expect(find.bySemanticsLabel(l10n.messageFavoritesTitle), findsNothing);
+      expect(find.text(l10n.conversationSearchHint), findsOneWidget);
+      expect(find.semantics.byLabel(l10n.conversationSearchHint), findsNothing);
+      expect(find.semantics.byLabel(l10n.sideDrawerHistory), findsNothing);
+      expect(find.semantics.byLabel(l10n.messageFavoritesTitle), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(SideDrawer),
+          matching: find.text(l10n.titleForLocale),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('mobile-new-chat')).hitTestable(),
+        findsNothing,
+      );
+      expect(
+        find.text(l10n.sideDrawerChooseAssistantTitle).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text('Current').hitTestable(), findsOneWidget);
 
       // Tapping another assistant only previews it.
       await tester.tap(find.text('Other'));
@@ -653,9 +676,10 @@ void main() {
       expect(find.text('Other topic').hitTestable(), findsOneWidget);
       expect(find.text('Current topic'), findsNothing);
       expect(find.text('Unbound topic'), findsNothing);
-      expect(find.text(l10n.conversationSearchHint), findsNothing);
-      expect(find.bySemanticsLabel(l10n.sideDrawerHistory), findsNothing);
-      expect(find.bySemanticsLabel(l10n.messageFavoritesTitle), findsNothing);
+      expect(find.text(l10n.conversationSearchHint), findsOneWidget);
+      expect(find.semantics.byLabel(l10n.conversationSearchHint), findsNothing);
+      expect(find.semantics.byLabel(l10n.sideDrawerHistory), findsNothing);
+      expect(find.semantics.byLabel(l10n.messageFavoritesTitle), findsNothing);
 
       // New Chat stays visible and tappable in preview. Conversation-bound
       // menus stay disabled.
@@ -663,7 +687,15 @@ void main() {
         find.byKey(const ValueKey('mobile-new-chat')).hitTestable(),
         findsOneWidget,
       );
-      expect(find.text(l10n.titleForLocale).hitTestable(), findsOneWidget);
+      expect(
+        find
+            .descendant(
+              of: find.byType(SideDrawer),
+              matching: find.text(l10n.titleForLocale),
+            )
+            .hitTestable(),
+        findsOneWidget,
+      );
       await tester.longPress(find.text('Other topic'));
       await tester.pumpAndSettle();
       expect(find.text(l10n.sideDrawerMenuSelect), findsNothing);
@@ -686,6 +718,274 @@ void main() {
       expect(find.text('Other topic'), findsNothing);
       expect(find.text('Other'), findsNothing);
       expect(find.text('Current').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      semanticsHandle.dispose();
+    },
+  );
+
+  testWidgets(
+    'mobile top entries keep their place and disable conversation-bound controls outside conversations',
+    (tester) async {
+      final semanticsHandle = tester.ensureSemantics();
+      final service = createService();
+      late SettingsProvider settings;
+      late AssistantProvider assistants;
+      late String currentId;
+      late String otherId;
+      await tester.runAsync(() async {
+        await service.init();
+        settings = SettingsProvider(createBusinessTestPreferences());
+        await settings.loaded;
+        assistants = AssistantProvider(
+          preferences: createBusinessTestPreferences(),
+        );
+        await assistants.loaded;
+        currentId = await assistants.addAssistant(name: 'Current');
+        otherId = await assistants.addAssistant(name: 'Other');
+        await assistants.setCurrentAssistant(currentId);
+      });
+      addTearDown(settings.dispose);
+      addTearDown(assistants.dispose);
+      service.seedConversationsForTest([
+        Conversation(
+          id: 'current-topic',
+          title: 'Current topic',
+          assistantId: currentId,
+        ),
+        Conversation(
+          id: 'other-topic',
+          title: 'Other topic',
+          assistantId: otherId,
+        ),
+      ]);
+      final drawer = InteractiveDrawerController();
+      addTearDown(drawer.dispose);
+      var newChatCalls = 0;
+      final selected = <String>[];
+      await pumpDrawer(
+        tester,
+        service,
+        mobileDrawer: drawer,
+        settingsProvider: settings,
+        assistantProvider: assistants,
+        onSelectConversation: (id, {closeDrawer = true}) => selected.add(id),
+        onNewConversation: ({closeDrawer = true}) => newChatCalls++,
+      );
+      await drawer.open();
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(SideDrawer)),
+      )!;
+      final search = find.byType(MobileSidebarSearch);
+      final history = find.byWidgetPredicate(
+        (w) =>
+            w is MobileSidebarEntryIcon &&
+            w.entry == SidebarEntry.history,
+      );
+      final favorites = find.byWidgetPredicate(
+        (w) =>
+            w is MobileSidebarEntryIcon &&
+            w.entry == SidebarEntry.favorites,
+      );
+      final newChat = find.byKey(const ValueKey('mobile-new-chat'));
+      Rect headerRect(String label) => tester.getRect(
+        find
+            .ancestor(
+              of: find.text(label).hitTestable().first,
+              matching: find.byType(IosCardPress),
+            )
+            .first,
+      );
+      final baseline = <String, Rect>{
+        'search': tester.getRect(search),
+        'history': tester.getRect(history),
+        'favorites': tester.getRect(favorites),
+        'newChat': tester.getRect(newChat),
+        'header': headerRect('Current'),
+      };
+      void expectGeometry(String headerLabel) {
+        expect(search, findsOneWidget);
+        expect(history, findsOneWidget);
+        expect(favorites, findsOneWidget);
+        expect(newChat, findsOneWidget);
+        expect(tester.getRect(search), baseline['search']);
+        expect(tester.getRect(history), baseline['history']);
+        expect(tester.getRect(favorites), baseline['favorites']);
+        expect(tester.getRect(newChat), baseline['newChat']);
+        expect(headerRect(headerLabel), baseline['header']);
+      }
+
+      expectGeometry('Current');
+      await tester.tap(find.text('Current').hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('mobile-assistant-list')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(l10n.sideDrawerChooseAssistantTitle).hitTestable(),
+        findsOneWidget,
+      );
+      // The active assistant is highlighted once in the list, not repeated in
+      // the neutral picker header.
+      expect(find.text('Current').hitTestable(), findsOneWidget);
+      expectGeometry(l10n.sideDrawerChooseAssistantTitle);
+      expect(find.semantics.byLabel(l10n.conversationSearchHint), findsNothing);
+      expect(find.semantics.byLabel(l10n.sideDrawerHistory), findsNothing);
+      expect(find.semantics.byLabel(l10n.messageFavoritesTitle), findsNothing);
+      await tester.tapAt(baseline['search']!.center);
+      await tester.tapAt(baseline['history']!.center);
+      await tester.tapAt(baseline['favorites']!.center);
+      await tester.tapAt(baseline['newChat']!.center);
+      await tester.pumpAndSettle();
+      expect(find.byType(ConversationSearchPage), findsNothing);
+      expect(
+        find.byKey(const ValueKey('mobile-assistant-list')),
+        findsOneWidget,
+      );
+      expect(selected, isEmpty);
+      expect(newChatCalls, 0);
+
+      await tester.tap(find.text('Other').hitTestable());
+      await tester.pumpAndSettle();
+      expect(assistants.currentAssistantId, currentId);
+      expect(find.text('Other topic').hitTestable(), findsOneWidget);
+      expectGeometry('Other');
+      expect(find.semantics.byLabel(l10n.conversationSearchHint), findsNothing);
+      expect(find.semantics.byLabel(l10n.sideDrawerHistory), findsNothing);
+      expect(find.semantics.byLabel(l10n.messageFavoritesTitle), findsNothing);
+      expect(find.byKey(const ValueKey('mobile-new-chat')).hitTestable(), findsOneWidget);
+      await tester.tapAt(baseline['search']!.center);
+      await tester.tapAt(baseline['history']!.center);
+      await tester.tapAt(baseline['favorites']!.center);
+      await tester.pumpAndSettle();
+      expect(find.byType(ConversationSearchPage), findsNothing);
+      expect(find.text('Other topic').hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('mobile-assistant-list')), findsNothing);
+      expect(selected, isEmpty);
+      expect(newChatCalls, 0);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      semanticsHandle.dispose();
+    },
+  );
+
+  testWidgets(
+    'mobile list-style history and favorites keep their place and are disabled outside conversations',
+    (tester) async {
+      final service = createService();
+      late SettingsProvider settings;
+      late AssistantProvider assistants;
+      late String currentId;
+      late String otherId;
+      await tester.runAsync(() async {
+        await service.init();
+        settings = SettingsProvider(createBusinessTestPreferences());
+        await settings.loaded;
+        await settings.setMobileSidebarLayout(SidebarPreset.navigation.layout);
+        assistants = AssistantProvider(
+          preferences: createBusinessTestPreferences(),
+        );
+        await assistants.loaded;
+        currentId = await assistants.addAssistant(name: 'Current');
+        otherId = await assistants.addAssistant(name: 'Other');
+        await assistants.setCurrentAssistant(currentId);
+      });
+      addTearDown(settings.dispose);
+      addTearDown(assistants.dispose);
+      service.seedConversationsForTest([
+        Conversation(
+          id: 'current-topic',
+          title: 'Current topic',
+          assistantId: currentId,
+        ),
+        Conversation(
+          id: 'other-topic',
+          title: 'Other topic',
+          assistantId: otherId,
+        ),
+      ]);
+      final drawer = InteractiveDrawerController();
+      addTearDown(drawer.dispose);
+      await pumpDrawer(
+        tester,
+        service,
+        mobileDrawer: drawer,
+        settingsProvider: settings,
+        assistantProvider: assistants,
+      );
+      await drawer.open();
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(SideDrawer)),
+      )!;
+      final search = find.byType(MobileSidebarSearch);
+      final history = find.text(l10n.sideDrawerHistory);
+      final favorites = find.text(l10n.messageFavoritesTitle);
+      final newChat = find.byKey(const ValueKey('mobile-new-chat'));
+      Rect headerRect(String label) => tester.getRect(
+        find
+            .ancestor(
+              of: find.text(label).hitTestable().first,
+              matching: find.byType(IosCardPress),
+            )
+            .first,
+      );
+      final baseline = <String, Rect>{
+        'search': tester.getRect(search),
+        'history': tester.getRect(history),
+        'favorites': tester.getRect(favorites),
+        'newChat': tester.getRect(newChat),
+        'header': headerRect('Current'),
+      };
+      void expectGeometry(String headerLabel) {
+        expect(search, findsOneWidget);
+        expect(history, findsOneWidget);
+        expect(favorites, findsOneWidget);
+        expect(newChat, findsOneWidget);
+        expect(tester.getRect(search), baseline['search']);
+        expect(tester.getRect(history), baseline['history']);
+        expect(tester.getRect(favorites), baseline['favorites']);
+        expect(tester.getRect(newChat), baseline['newChat']);
+        expect(headerRect(headerLabel), baseline['header']);
+      }
+
+      expectGeometry('Current');
+      expect(tester.widget<Text>(history).style!.color!.a, greaterThan(.99));
+      expect(
+        tester.widget<Text>(favorites).style!.color!.a,
+        greaterThan(.99),
+      );
+      await tester.tap(find.text('Current').hitTestable());
+      await tester.pumpAndSettle();
+      expectGeometry(l10n.sideDrawerChooseAssistantTitle);
+      expect(tester.widget<Text>(history).style!.color!.a, lessThan(.5));
+      expect(tester.widget<Text>(favorites).style!.color!.a, lessThan(.5));
+      await tester.tapAt(baseline['history']!.center);
+      await tester.tapAt(baseline['favorites']!.center);
+      await tester.tapAt(baseline['search']!.center);
+      await tester.pumpAndSettle();
+      expect(find.byType(ConversationSearchPage), findsNothing);
+      expect(find.byType(MessageFavoritesPage), findsNothing);
+      expect(
+        find.byKey(const ValueKey('mobile-assistant-list')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Other').hitTestable());
+      await tester.pumpAndSettle();
+      expectGeometry('Other');
+      expect(find.text('Other topic').hitTestable(), findsOneWidget);
+      expect(tester.widget<Text>(history).style!.color!.a, lessThan(.5));
+      expect(tester.widget<Text>(favorites).style!.color!.a, lessThan(.5));
+      await tester.tapAt(baseline['history']!.center);
+      await tester.tapAt(baseline['favorites']!.center);
+      await tester.tapAt(baseline['search']!.center);
+      await tester.pumpAndSettle();
+      expect(find.byType(ConversationSearchPage), findsNothing);
+      expect(find.byType(MessageFavoritesPage), findsNothing);
+      expect(find.text('Other topic').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -747,6 +1047,79 @@ void main() {
       expect(selectedId, 'other-topic');
       expect(activeAtSelection, otherId);
       expect(assistants.currentAssistantId, otherId);
+      expect(drawer.isClosed, isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'mobile preview conversation tap waits for the host callback before closing the drawer',
+    (tester) async {
+      final service = createService();
+      late AssistantProvider assistants;
+      late String currentId;
+      late String otherId;
+      await tester.runAsync(() async {
+        await service.init();
+        assistants = AssistantProvider(
+          preferences: createBusinessTestPreferences(),
+        );
+        await assistants.loaded;
+        currentId = await assistants.addAssistant(name: 'Current');
+        otherId = await assistants.addAssistant(name: 'Other');
+        await assistants.setCurrentAssistant(currentId);
+      });
+      addTearDown(assistants.dispose);
+      service.seedConversationsForTest([
+        Conversation(
+          id: 'current-topic',
+          title: 'Current topic',
+          assistantId: currentId,
+        ),
+        Conversation(
+          id: 'other-topic',
+          title: 'Other topic',
+          assistantId: otherId,
+        ),
+      ]);
+      final drawer = InteractiveDrawerController();
+      addTearDown(drawer.dispose);
+      final gate = Completer<void>();
+      String? selectedId;
+      String? activeAtSelection;
+      await pumpDrawer(
+        tester,
+        service,
+        mobileDrawer: drawer,
+        assistantProvider: assistants,
+        onSelectConversation: (id, {closeDrawer = true}) async {
+          selectedId = id;
+          activeAtSelection = assistants.currentAssistantId;
+          await gate.future;
+        },
+      );
+      await drawer.open();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Current'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other topic'));
+      for (var i = 0; i < 60 && selectedId == null; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(selectedId, 'other-topic');
+      expect(activeAtSelection, otherId);
+      expect(assistants.currentAssistantId, otherId);
+      // The drawer must wait for the host's real switch instead of closing
+      // when the callback is merely invoked.
+      expect(drawer.isOpen, isTrue);
+      gate.complete();
+      await settleDrawerCommit(tester);
       expect(drawer.isClosed, isTrue);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -966,7 +1339,7 @@ void main() {
   });
 
   testWidgets(
-    'mobile topic taps close the drawer unless keep-open is enabled',
+    'mobile topic taps always close the drawer and ignore keep-open',
     (tester) async {
       final service = createService();
       late SettingsProvider settings;
@@ -988,17 +1361,17 @@ void main() {
         settingsProvider: settings,
         onSelectConversation: (id, {closeDrawer = true}) => selected = id,
       );
-      for (final keepOpen in [false, true, false]) {
+      for (final keepOpen in [false, true]) {
         await tester.runAsync(
           () => settings.setKeepSidebarOpenOnTopicTap(keepOpen),
         );
+        selected = null;
         await drawer.open();
         await tester.pumpAndSettle();
         await tester.tap(find.text('Topic two'));
         await tester.pumpAndSettle();
         expect(selected, 'two');
-        expect(drawer.isOpen, keepOpen);
-        expect(drawer.isClosed, !keepOpen);
+        expect(drawer.isClosed, isTrue);
       }
       // Covering the page freezes its theme but must not act like a user
       // request to close the drawer or leave the mobile assistant picker.
@@ -1007,8 +1380,12 @@ void main() {
       );
       await drawer.open();
       await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(SideDrawer)),
+      )!;
       final sideDrawer = tester.widget<SideDrawer>(find.byType(SideDrawer));
-      await tester.tap(find.text(sideDrawer.assistantName).first);
+      final pickerTitle = find.text(l10n.sideDrawerChooseAssistantTitle);
+      await tester.tap(find.text(sideDrawer.assistantName).hitTestable().first);
       await tester.pumpAndSettle();
       final assistantsList = find.byKey(
         const ValueKey('mobile-assistant-list'),
@@ -1024,8 +1401,8 @@ void main() {
       expect(tester.state(find.byType(InteractiveDrawer)), same(drawerState));
       expect(drawer.isOpen, isTrue);
       expect(assistantsList, findsOneWidget);
-      // The picker is exclusive: leave it before opening a conversation.
-      await tester.tap(find.text(sideDrawer.assistantName).first);
+      // The picker is exclusive: collapse it before opening a conversation.
+      await tester.tap(pickerTitle.hitTestable());
       await tester.pumpAndSettle();
       expect(assistantsList, findsNothing);
       await tester.tap(find.text('Topic one'));
