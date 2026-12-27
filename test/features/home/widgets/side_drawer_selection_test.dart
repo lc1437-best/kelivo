@@ -242,31 +242,36 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
-  testWidgets('mobile assistant expansion animates only the list height', (
-    tester,
-  ) async {
-    final service = createService();
-    await tester.runAsync(service.init);
-    await pumpDrawer(
-      tester,
-      service,
-      desktopTopicsOnly: false,
-      viewport: const Size(360, 740),
-    );
-    final context = tester.element(find.byType(SideDrawer));
-    final name =
-        context.read<AssistantProvider>().currentAssistant?.name ?? 'Assistant';
-    await tester.tap(find.text(name).first);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 70));
-    final list = find.byKey(const ValueKey('assistants-inline'));
-    final midway = tester.getRect(list);
-    await tester.pumpAndSettle();
-    final expanded = tester.getRect(list);
-    expect(midway.width, expanded.width);
-    expect(midway.left, expanded.left);
-    expect(midway.height, lessThan(expanded.height));
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets(
+    'mobile assistant picker replaces the conversation area without height animation',
+    (tester) async {
+      final service = createService();
+      await tester.runAsync(service.init);
+      await pumpDrawer(
+        tester,
+        service,
+        desktopTopicsOnly: false,
+        viewport: const Size(360, 740),
+      );
+      final context = tester.element(find.byType(SideDrawer));
+      final name =
+          context.read<AssistantProvider>().currentAssistant?.name ??
+          'Assistant';
+      expect(find.byKey(const ValueKey('assistants-inline')), findsNothing);
+      await tester.tap(find.text(name).first);
+      await tester.pump();
+      final list = find.byKey(const ValueKey('mobile-assistant-list'));
+      expect(list, findsOneWidget);
+      final opened = tester.getRect(list);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(list), opened);
+      await tester.tap(find.text(name).hitTestable().first);
+      await tester.pumpAndSettle();
+      expect(list, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets(
     'entering selection does not recompute sidebar rows or bump revision',

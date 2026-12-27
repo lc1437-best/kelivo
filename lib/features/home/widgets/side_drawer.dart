@@ -71,6 +71,15 @@ import '../../../shared/animations/status_animation.dart';
 
 typedef _MobileTopicLayout = Widget Function(Widget sliver, int rowCount);
 
+/// Exclusive content modes of the mobile drawer. Desktop keeps its inline
+/// assistant picker and tabs untouched.
+enum _MobileDrawerMode { conversations, assistants, preview }
+
+bool _isConversationBoundEntry(SidebarEntry entry) =>
+    entry == SidebarEntry.history ||
+    entry == SidebarEntry.favorites ||
+    entry == SidebarEntry.search;
+
 class SideDrawer extends StatefulWidget {
   const SideDrawer({
     super.key,
@@ -173,6 +182,11 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   OverlayEntry? _assistantPickerEntry;
   ValueNotifier<int>? _closeTicker;
   bool _assistantsExpanded = false;
+  _MobileDrawerMode _mobileMode = _MobileDrawerMode.conversations;
+  String? _mobilePreviewAssistantId;
+  String? _observedActiveAssistantId;
+  bool _mobileActiveObserved = false;
+  bool _mobileCommitInFlight = false;
   final ScrollController _listController = ScrollController();
   final _mobileBlockKeys = {
     for (final block in SidebarBlock.values) block: GlobalKey(),
@@ -236,6 +250,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     Offset? anchor,
   }) async {
     if (_selectionMode) return;
+    if (!_isDesktop && _mobileMode != _MobileDrawerMode.conversations) return;
     final l10n = AppLocalizations.of(context)!;
     final chatService = context.read<ChatService>();
     final feedbackContext = Navigator.of(context, rootNavigator: true).context;
@@ -710,6 +725,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   void _enterSelectionMode(String seedId) {
+    if (!_isDesktop && _mobileMode != _MobileDrawerMode.conversations) return;
     Haptics.light();
     if (!mounted) return;
     setState(() {
@@ -1098,19 +1114,84 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   void _bindHostDrawer() {
-    _hostDrawer?.handleBack = _handleHostDrawerBack;
+    final host = _hostDrawer;
+    if (host == null) return;
+    host.handleBack = _handleHostDrawerBack;
+    host.addListener(_handleHostDrawerValueChanged);
   }
 
   void _unbindHostDrawer() {
-    if (identical(_hostDrawer?.handleBack, _handleHostDrawerBack)) {
-      _hostDrawer?.handleBack = null;
+    final host = _hostDrawer;
+    if (host == null) return;
+    if (identical(host.handleBack, _handleHostDrawerBack)) {
+      host.handleBack = null;
     }
+    host.removeListener(_handleHostDrawerValueChanged);
+  }
+
+  /// Mobile preview/list state belongs to one drawer session: once the host
+  /// starts closing, drop it regardless of legacy keep-open settings.
+  void _handleHostDrawerValueChanged() {
+    if (_isDesktop) return;
+    final host = _hostDrawer;
+    if (host == null || host.value >= 0.95) return;
+    _resetMobileDrawerMode();
   }
 
   bool _handleHostDrawerBack() {
-    if (!_selectionMode) return false;
-    _exitSelectionMode();
-    return true;
+    if (_selectionMode) {
+      _exitSelectionMode();
+      return true;
+    }
+    if (!_isDesktop && _mobileMode != _MobileDrawerMode.conversations) {
+      _resetMobileDrawerMode();
+      return true;
+    }
+    return false;
+  }
+
+  void _clearSelectionFields() {
+    _selectionMode = false;
+    _selectedConversationIds.clear();
+    _selectionAssistantId = null;
+  }
+
+  void _resetMobileDrawerMode() {
+    if (_mobileMode == _MobileDrawerMode.conversations &&
+        _mobilePreviewAssistantId == null &&
+        !_selectionMode) {
+      return;
+    }
+    if (!mounted) {
+      _mobileMode = _MobileDrawerMode.conversations;
+      _mobilePreviewAssistantId = null;
+      _clearSelectionFields();
+      return;
+    }
+    setState(() {
+      _mobileMode = _MobileDrawerMode.conversations;
+      _mobilePreviewAssistantId = null;
+      _clearSelectionFields();
+    });
+  }
+
+  /// The assistant whose conversations the mobile drawer is listing. It stays
+  /// local to the drawer until the user picks a conversation or New Chat.
+  String? _displayedAssistantId(AssistantProvider ap) {
+    if (!_isDesktop && _mobileMode == _MobileDrawerMode.preview) {
+      return ap.getById(_mobilePreviewAssistantId ?? '')?.id ??
+          ap.currentAssistantId;
+    }
+    return ap.currentAssistantId;
+  }
+
+  void _openMobileAssistantList() {
+    if (_mobileCommitInFlight) return;
+    setState(() {
+      _mobileMode = _MobileDrawerMode.assistants;
+      _mobilePreviewAssistantId = null;
+      _clearSelectionFields();
+    });
   }
 
   @override
@@ -1122,6 +1203,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   Future<void> _openSearch() async {
+    if (!_isDesktop && _mobileMode != _MobileDrawerMode.conversations) return;
     final target = await showConversationSearch(context);
     if (!mounted || target == null) return;
     await widget.onOpenSearchResult?.call(
@@ -1129,6 +1211,54 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
       target.messageId ?? '',
       target.surfaceKey,
     );
+  }
+
+  /// Commits the previewed assistant before the drawer creates or opens a
+  /// conversation. Returns false when the preview disappeared meanwhile.
+  Future<bool> _commitMobilePreviewIfNeeded() async {
+    if (_isDesktop ||
+        _mobileMode != _MobileDrawerMode.preview ||
+        _mobilePreviewAssistantId == null) {
+      return true;
+    }
+    final targetId = _mobilePreviewAssistantId!;
+    final ap = context.read<AssistantProvider>();
+    if (ap.getById(targetId) == null) {
+      _resetMobileDrawerMode();
+      return false;
+    }
+    await ap.setCurrentAssistant(targetId);
+    if (!mounted) return false;
+    if (ap.getById(targetId) == null || ap.currentAssistantId != targetId) {
+      _resetMobileDrawerMode();
+      return false;
+    }
+    _resetMobileDrawerMode();
+    return true;
+  }
+
+  Future<void> _handleMobileNewChat() async {
+    if (_isDesktop || _mobileCommitInFlight) return;
+    _mobileCommitInFlight = true;
+    try {
+      final committed = await _commitMobilePreviewIfNeeded();
+      if (!mounted || !committed) return;
+      await widget.onNewConversation?.call(closeDrawer: true);
+    } finally {
+      _mobileCommitInFlight = false;
+    }
+  }
+
+  Future<void> _handleMobileSelectConversation(String id) async {
+    if (_isDesktop || _mobileCommitInFlight) return;
+    _mobileCommitInFlight = true;
+    try {
+      final committed = await _commitMobilePreviewIfNeeded();
+      if (!mounted || !committed) return;
+      widget.onSelectConversation?.call(id, closeDrawer: true);
+    } finally {
+      _mobileCommitInFlight = false;
+    }
   }
 
   void _attachCloseTicker(ValueNotifier<int>? ticker) {
@@ -1140,6 +1270,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
 
   void _handleCloseTick() {
     _closeAssistantPicker();
+    if (!_isDesktop) _resetMobileDrawerMode();
   }
 
   String _dateLabel(BuildContext context, DateTime date) {
@@ -1218,18 +1349,18 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }) {
     final pinned = <ChatItem>[];
     final rest = <ChatItem>[];
-    final resolvedOwnerIds = <String, String?>{};
+    final resolvedOwnerIds = <String?, String?>{};
     // Single pass: filter assistant + query, split pinned/rest via ChatItem.isPinned.
     for (final c in chatService.getAllConversations()) {
-      if (c.assistantId != null &&
-          resolvedOwnerIds.putIfAbsent(
-                c.assistantId!,
-                () =>
-                    assistants.resolveConversationAssistant(c.assistantId)?.id,
-              ) !=
-              assistantId) {
-        continue;
-      }
+      // Ownership uses the same resolution as navigation and requests:
+      // unbound conversations follow the currently selected assistant, while
+      // orphaned ones stay with the recovery assistant. Previewing another
+      // assistant only lists conversations that resolve to it.
+      final ownerId = resolvedOwnerIds.putIfAbsent(
+        c.assistantId,
+        () => assistants.resolveConversationAssistant(c.assistantId)?.id,
+      );
+      if (ownerId != assistantId) continue;
       final title = c.title;
       final item = ChatItem(
         id: c.id,
@@ -1409,6 +1540,38 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     final textBase = cs.onSurface; // 纯黑（白天），夜间自动适配
     final ap = context.watch<AssistantProvider>();
     final currentAssistantId = ap.currentAssistantId;
+    if (_isDesktop) {
+      _observedActiveAssistantId = currentAssistantId;
+      _mobileActiveObserved = true;
+    } else {
+      if (!_mobileActiveObserved) {
+        _observedActiveAssistantId = currentAssistantId;
+        _mobileActiveObserved = true;
+      } else if (_observedActiveAssistantId != currentAssistantId) {
+        // The active assistant changed outside the mobile preview flow: the
+        // preview no longer describes what the main chat will use. The
+        // exclusive assistant picker can stay open and just updates its
+        // active indicator, since it never previews a conversation list.
+        _observedActiveAssistantId = currentAssistantId;
+        if (_mobileMode == _MobileDrawerMode.preview) {
+          _mobileMode = _MobileDrawerMode.conversations;
+          _mobilePreviewAssistantId = null;
+        }
+      }
+      if (_mobileMode == _MobileDrawerMode.preview) {
+        final previewId = _mobilePreviewAssistantId;
+        final preview = previewId == null ? null : ap.getById(previewId);
+        if (preview == null || preview.id == currentAssistantId) {
+          _mobileMode = _MobileDrawerMode.conversations;
+          _mobilePreviewAssistantId = null;
+        }
+      } else {
+        _mobilePreviewAssistantId = null;
+      }
+      if (_mobileMode != _MobileDrawerMode.conversations && _selectionMode) {
+        _clearSelectionFields();
+      }
+    }
     final loadingAssistantIds = context.select<ChatService, Set<String>>((
       service,
     ) {
@@ -1504,10 +1667,28 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
         !_selectionMode &&
         widget.showBottomBar &&
         (!widget.embedded || !_isDesktop);
-    final mobileEntries = availableMobileSidebarEntries(
+    final mobileAssistantList =
+        !_isDesktop && _mobileMode == _MobileDrawerMode.assistants;
+    final mobilePreviewAssistant =
+        !_isDesktop && _mobileMode == _MobileDrawerMode.preview
+        ? ap.getById(_mobilePreviewAssistantId ?? '')
+        : null;
+    final mobileAwayFromConversations =
+        !_isDesktop && _mobileMode != _MobileDrawerMode.conversations;
+    final headerAssistant = mobilePreviewAssistant ?? ap.currentAssistant;
+    final headerAssistantId = mobilePreviewAssistant?.id ?? currentAssistantId;
+    final allMobileEntries = availableMobileSidebarEntries(
       settings,
       allowCreation: widget.onOpenCreation != null,
     );
+    // History/search/favorites target the active conversation list; hide them
+    // while the mobile drawer shows the assistant picker or a preview.
+    final mobileEntries = mobileAwayFromConversations
+        ? {
+            for (final entry in allMobileEntries.entries)
+              if (!_isConversationBoundEntry(entry.key)) entry.key: entry.value,
+          }
+        : allMobileEntries;
 
     final banner = _buildBackupReminderBanner(
       context,
@@ -1589,16 +1770,16 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     final assistant = showAssistant && !useTabs
         ? _SidebarAssistantHeader(
             key: _assistantTileKey,
-            assistant: ap.currentAssistant,
+            assistant: _isDesktop ? ap.currentAssistant : headerAssistant,
             fallbackName: widget.assistantName,
             desktop: _isDesktop,
             embedded: widget.embedded,
-            loading: loadingAssistantIds.contains(currentAssistantId),
+            loading: loadingAssistantIds.contains(headerAssistantId),
             belowList: !_isDesktop && assistantBelow,
-            expanded: _assistantsExpanded,
+            expanded: _isDesktop ? _assistantsExpanded : mobileAssistantList,
             onTap: _toggleAssistantPicker,
-            onLongPress: !_isDesktop && currentAssistantId != null
-                ? () => _openAssistantSettings(currentAssistantId)
+            onLongPress: headerAssistantId != null
+                ? () => _openAssistantSettings(headerAssistantId)
                 : null,
           )
         : null;
@@ -1674,17 +1855,37 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
             )
           : buildList(
               mobileLayout: (sliver, rowCount) => MobileSidebarLayout(
+                mode: switch (_mobileMode) {
+                  _MobileDrawerMode.conversations =>
+                    MobileSidebarMode.conversations,
+                  _MobileDrawerMode.assistants => MobileSidebarMode.assistants,
+                  _MobileDrawerMode.preview => MobileSidebarMode.preview,
+                },
                 layout: layout,
                 header: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: banner,
                 ),
+                // New Chat belongs to the assistant currently being viewed. In
+                // preview it stays tappable and commits that assistant first.
+                newChat:
+                    widget.onNewConversation != null &&
+                        _mobileMode != _MobileDrawerMode.assistants
+                    ? MobileSidebarNewChat(
+                        key: const ValueKey('mobile-new-chat'),
+                        onTap: () => unawaited(_handleMobileNewChat()),
+                      )
+                    : null,
                 blocks: {
-                  SidebarBlock.search: Padding(
-                    key: _mobileBlockKeys[SidebarBlock.search],
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                    child: search,
-                  ),
+                  // Search, history and favorites all act on the active
+                  // assistant's conversations, so they are hidden while the
+                  // drawer shows the assistant picker or a preview.
+                  if (!mobileAwayFromConversations)
+                    SidebarBlock.search: Padding(
+                      key: _mobileBlockKeys[SidebarBlock.search],
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                      child: search,
+                    ),
                   if (!_selectionMode &&
                       layout.style == SidebarStyle.list &&
                       (settings.showSidebarCustomizeInMore ||
@@ -1704,10 +1905,9 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
                     ),
                   if (userBar != null) SidebarBlock.user: userBar,
                 },
-                assistantsExpanded: _assistantsExpanded,
-                assistantList: Builder(
-                  key: _mobileBlockKeys[SidebarBlock.assistant],
-                  builder: (context) => _buildAssistantsList(
+                assistantList: KeyedSubtree(
+                  key: const ValueKey('mobile-assistant-list'),
+                  child: _buildAssistantsList(
                     context,
                     loadingAssistantIds: loadingAssistantIds,
                     inlineMode: true,
@@ -1715,7 +1915,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
                 ),
                 conversationSliver: sliver,
                 semanticChildCount: rowCount,
-                assistantId: currentAssistantId,
+                assistantId: headerAssistantId,
                 conversationController: _listController,
                 updateCard: const UpdateCard(desktop: false),
                 footer: _selectionMode ? footer : null,
@@ -1817,9 +2017,10 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
       builder: (context, selection, _) {
         SideDrawer.debugConversationListBuildCount++;
         final chatService = context.read<ChatService>();
-        final assistantId = context
-            .watch<AssistantProvider>()
-            .currentAssistantId;
+        final assistants = context.watch<AssistantProvider>();
+        final assistantId = _isDesktop
+            ? assistants.currentAssistantId
+            : _displayedAssistantId(assistants);
         // Use last-activity time (updatedAt) for ordering and grouping.
         // Flattened + memoized by
         // (revision, initialized, assistantId).
@@ -1992,6 +2193,13 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   void _openMobileEntry(SidebarEntry entry) {
+    // History, favorites and search target the active assistant's list; the
+    // picker and preview hide them, while normal conversation mode keeps them.
+    if (!_isDesktop &&
+        _mobileMode != _MobileDrawerMode.conversations &&
+        _isConversationBoundEntry(entry)) {
+      return;
+    }
     switch (entry) {
       case SidebarEntry.media:
         widget.onOpenCreation?.call();
@@ -2025,6 +2233,14 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   void _toggleAssistantPicker() {
+    if (!_isDesktop) {
+      if (_mobileMode == _MobileDrawerMode.assistants) {
+        _resetMobileDrawerMode();
+      } else {
+        _openMobileAssistantList();
+      }
+      return;
+    }
     final goingToExpand = !_assistantsExpanded;
     setState(() {
       _assistantsExpanded = goingToExpand;
@@ -2046,6 +2262,10 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   void _closeAssistantPicker() {
+    if (!_isDesktop) {
+      _resetMobileDrawerMode();
+      return;
+    }
     if (!_assistantsExpanded) return;
     setState(() {
       _assistantsExpanded = false;
@@ -2053,6 +2273,23 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   Future<void> _handleSelectAssistant(Assistant assistant) async {
+    if (!_isDesktop) {
+      if (_mobileCommitInFlight) return;
+      final assistants = context.read<AssistantProvider>();
+      if (assistants.getById(assistant.id) == null) return;
+      if (assistants.currentAssistantId == assistant.id) {
+        _resetMobileDrawerMode();
+        return;
+      }
+      // Previewing is drawer-local: the active assistant and the main chat
+      // stay untouched until the user commits a conversation or New Chat.
+      setState(() {
+        _mobileMode = _MobileDrawerMode.preview;
+        _mobilePreviewAssistantId = assistant.id;
+        _clearSelectionFields();
+      });
+      return;
+    }
     final sp = context.read<SettingsProvider>();
     final closeDrawer = !sp.keepSidebarOpenOnAssistantTap;
     if (closeDrawer) {
@@ -3071,6 +3308,12 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
         selected: _selectedConversationIds.contains(tile.chat.id),
         onToggleSelect: () => _toggleConversationSelected(tile.chat.id),
         onTap: () {
+          if (!_isDesktop && _mobileMode == _MobileDrawerMode.preview) {
+            // Opening a conversation from a preview commits the previewed
+            // assistant first and always closes the drawer.
+            unawaited(_handleMobileSelectConversation(tile.chat.id));
+            return;
+          }
           final keepOpen = context
               .read<SettingsProvider>()
               .keepSidebarOpenOnTopicTap;
@@ -3121,7 +3364,11 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
         SliverPadding(
           padding: padding ?? EdgeInsets.zero,
           sliver: SuperSliverList(
-            key: ValueKey(context.read<AssistantProvider>().currentAssistantId),
+            key: ValueKey(
+              _isDesktop
+                  ? context.read<AssistantProvider>().currentAssistantId
+                  : _displayedAssistantId(context.read<AssistantProvider>()),
+            ),
             delegate: children,
           ),
         ),

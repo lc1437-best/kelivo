@@ -198,6 +198,29 @@ class _MobileSidebarEntriesState extends State<MobileSidebarEntries> {
   }
 }
 
+class MobileSidebarNewChat extends StatelessWidget {
+  const MobileSidebarNewChat({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return Semantics(
+      button: true,
+      label: l10n.titleForLocale,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+        child: _EntryRow(
+          icon: Lucide.MessageCirclePlus,
+          label: l10n.titleForLocale,
+          onTap: onTap,
+        ),
+      ),
+    );
+  }
+}
+
 class _EntryRow extends StatelessWidget {
   const _EntryRow({
     required this.icon,
