@@ -18665,6 +18665,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get imageEditorProcessFailed => 'Couldn\'t process image';
 
   @override
+  String get imageStillWritingMessage =>
+      'That photo was still being written and arrived incomplete. Please pick it again.';
+
+  @override
   String get imageEditorRetry => 'Retry';
 
   @override

@@ -18077,6 +18077,10 @@ class AppLocalizationsKo extends AppLocalizations {
   String get imageEditorProcessFailed => '이미지를 처리할 수 없습니다';
 
   @override
+  String get imageStillWritingMessage =>
+      '이 사진은 아직 저장 중이라 불완전하게 가져왔습니다. 다시 선택해 주세요.';
+
+  @override
   String get imageEditorRetry => '다시 시도';
 
   @override

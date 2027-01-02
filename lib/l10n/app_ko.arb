@@ -5392,6 +5392,7 @@
   "imageEditorKeepEditing": "계속 편집",
   "imageEditorDiscard": "버리기",
   "imageEditorProcessFailed": "이미지를 처리할 수 없습니다",
+  "imageStillWritingMessage": "이 사진은 아직 저장 중이라 불완전하게 가져왔습니다. 다시 선택해 주세요.",
   "imageEditorRetry": "다시 시도",
   "imageEditorRemove": "제거",
   "imageEditorRestore": "되돌리기",

@@ -19008,6 +19008,10 @@ class AppLocalizationsRu extends AppLocalizations {
   String get imageEditorProcessFailed => 'Не удалось обработать изображение';
 
   @override
+  String get imageStillWritingMessage =>
+      'Это фото ещё записывалось и пришло неполным. Выберите его ещё раз.';
+
+  @override
   String get imageEditorRetry => 'Повторить';
 
   @override

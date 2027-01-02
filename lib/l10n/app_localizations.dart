@@ -32489,6 +32489,12 @@ abstract class AppLocalizations {
   /// **'Couldn\'t process image'**
   String get imageEditorProcessFailed;
 
+  /// Snackbar after picking a photo that was copied before the camera finished writing it, so the picked file is truncated and cannot be used; the user is asked to pick it again.
+  ///
+  /// In en, this message translates to:
+  /// **'That photo was still being written and arrived incomplete. Please pick it again.'**
+  String get imageStillWritingMessage;
+
   /// In the full-screen draft image editor: Retry control or status for editing draft image pixels.
   ///
   /// In en, this message translates to:

@@ -24192,6 +24192,10 @@
   "@imageEditorProcessFailed": {
     "description": "In the full-screen draft image editor: Couldn't process image control or status for editing draft image pixels."
   },
+  "imageStillWritingMessage": "That photo was still being written and arrived incomplete. Please pick it again.",
+  "@imageStillWritingMessage": {
+    "description": "Snackbar after picking a photo that was copied before the camera finished writing it, so the picked file is truncated and cannot be used; the user is asked to pick it again."
+  },
   "imageEditorRetry": "Retry",
   "@imageEditorRetry": {
     "description": "In the full-screen draft image editor: Retry control or status for editing draft image pixels."

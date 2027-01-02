@@ -5392,6 +5392,7 @@
   "imageEditorKeepEditing": "Düzenlemeye devam et",
   "imageEditorDiscard": "At",
   "imageEditorProcessFailed": "Görsel işlenemedi",
+  "imageStillWritingMessage": "Bu fotoğraf hâlâ yazılıyordu ve eksik geldi. Lütfen tekrar seçin.",
   "imageEditorRetry": "Yeniden dene",
   "imageEditorRemove": "Kaldır",
   "imageEditorRestore": "Geri yükle",

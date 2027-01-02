@@ -6736,6 +6736,7 @@
   "imageEditorKeepEditing": "继续编辑",
   "imageEditorDiscard": "放弃修改",
   "imageEditorProcessFailed": "图片处理失败",
+  "imageStillWritingMessage": "这张照片还在写入中，选取到的文件不完整，请重新选择。",
   "imageEditorRetry": "重试",
   "imageEditorRemove": "移除",
   "imageEditorRestore": "还原",

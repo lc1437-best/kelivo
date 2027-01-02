@@ -17606,6 +17606,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get imageEditorProcessFailed => '图片处理失败';
 
   @override
+  String get imageStillWritingMessage => '这张照片还在写入中，选取到的文件不完整，请重新选择。';
+
+  @override
   String get imageEditorRetry => '重试';
 
   @override
@@ -37837,6 +37840,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get imageEditorProcessFailed => '图片处理失败';
+
+  @override
+  String get imageStillWritingMessage => '这张照片还在写入中，选取到的文件不完整，请重新选择。';
 
   @override
   String get imageEditorRetry => '重试';
@@ -58154,6 +58160,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get imageEditorProcessFailed => '圖片處理失敗';
+
+  @override
+  String get imageStillWritingMessage => '這張照片還在寫入中，選取到的檔案不完整，請重新選擇。';
 
   @override
   String get imageEditorRetry => '重試';

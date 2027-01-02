@@ -5392,6 +5392,7 @@
   "imageEditorKeepEditing": "繼續編輯",
   "imageEditorDiscard": "放棄修改",
   "imageEditorProcessFailed": "圖片處理失敗",
+  "imageStillWritingMessage": "這張照片還在寫入中，選取到的檔案不完整，請重新選擇。",
   "imageEditorRetry": "重試",
   "imageEditorRemove": "移除",
   "imageEditorRestore": "還原",

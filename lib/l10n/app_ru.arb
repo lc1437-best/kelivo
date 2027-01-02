@@ -5392,6 +5392,7 @@
   "imageEditorKeepEditing": "Продолжить редактирование",
   "imageEditorDiscard": "Отменить изменения",
   "imageEditorProcessFailed": "Не удалось обработать изображение",
+  "imageStillWritingMessage": "Это фото ещё записывалось и пришло неполным. Выберите его ещё раз.",
   "imageEditorRetry": "Повторить",
   "imageEditorRemove": "Удалить",
   "imageEditorRestore": "Восстановить",

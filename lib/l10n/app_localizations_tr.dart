@@ -18778,6 +18778,10 @@ class AppLocalizationsTr extends AppLocalizations {
   String get imageEditorProcessFailed => 'Görsel işlenemedi';
 
   @override
+  String get imageStillWritingMessage =>
+      'Bu fotoğraf hâlâ yazılıyordu ve eksik geldi. Lütfen tekrar seçin.';
+
+  @override
   String get imageEditorRetry => 'Yeniden dene';
 
   @override

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -125,20 +126,80 @@ class FileUploadService {
     return out;
   }
 
-  void _enqueuePickedImages(
+  /// Drops picked JPEGs that arrived truncated because the camera
+  /// was still writing the photo when the picker copied it. Files
+  /// still growing are waited out; a closed truncated copy cannot
+  /// heal, so it is dropped and reported instead of reaching the
+  /// editor or the composer as an undecodable image.
+  Future<({List<XFile> complete, bool droppedTruncated})> _completePickedFiles(
+    List<XFile> files,
+  ) async {
+    final complete = <XFile>[];
+    var droppedTruncated = false;
+    for (final file in files) {
+      // The write race is a camera-JPEG problem; other formats
+      // pass without paying for a file read on every pick.
+      final extension = p
+          .extension(file.name.isNotEmpty ? file.name : file.path)
+          .toLowerCase();
+      if (file.path.isEmpty ||
+          (extension != '.jpg' && extension != '.jpeg') ||
+          await ImageCompressor.waitForCompleteJpeg(file.path)) {
+        complete.add(file);
+      } else {
+        droppedTruncated = true;
+        debugPrint(
+          '[FileUploadService] Dropped truncated picked image ${file.path}',
+        );
+      }
+    }
+    return (complete: complete, droppedTruncated: droppedTruncated);
+  }
+
+  void _showTruncatedImageMessage() {
+    final context = getContext();
+    if (!context.mounted) return;
+    showAppSnackBar(
+      context,
+      message: AppLocalizations.of(context)!.imageStillWritingMessage,
+      type: NotificationType.error,
+      duration: const Duration(seconds: 4),
+    );
+  }
+
+  Future<void> _enqueuePickedImages(
     Iterable<XFile> files,
-    ChatInputBarController target,
-  ) {
+    ChatInputBarController target, {
+    bool alreadyChecked = false,
+  }) async {
+    var picked = files.toList();
+    if (!alreadyChecked) {
+      final checked = await _completePickedFiles(picked);
+      picked = checked.complete;
+      if (checked.droppedTruncated) _showTruncatedImageMessage();
+    }
     final paths = [
-      for (final file in files)
+      for (final file in picked)
         if (file.path.isNotEmpty) file.path,
     ];
     if (paths.isEmpty) return;
-    target.enqueueImages(paths, getImageCompressConfig());
+    // Projection-profile correction runs once, up front, so a
+    // sideways document page enters the composer already upright.
+    final dir = await target.uploadDirectory();
+    final upright = <String>[];
+    for (final path in paths) {
+      upright.add(await ImageCompressor.uprightSidewaysJpeg(path, dir));
+    }
+    if (!target.isValid) return;
+    target.enqueueImages(upright, getImageCompressConfig());
   }
 
   /// 从相册选取图片
-  Future<void> onPickPhotos() async {
+  ///
+  /// [isTruncatedRetry] marks the one automatic re-pick after a
+  /// photo arrived truncated because the camera was still writing
+  /// it; that retry must not itself trigger another re-pick.
+  Future<void> onPickPhotos({bool isTruncatedRetry = false}) async {
     if (mediaController.restoringDraft) return;
     final target = mediaController.capture();
     try {
@@ -166,13 +227,18 @@ class FileUploadService {
             toCopy.add(XFile(f.path!));
           }
         }
-        _enqueuePickedImages(toCopy, target);
+        unawaited(_enqueuePickedImages(toCopy, target));
         return;
       }
 
       final picker = ImagePicker();
       final files = await picker.pickMultiImage();
-      await _addCameraOrGalleryImages(files, target);
+      await _addCameraOrGalleryImages(
+        files,
+        target,
+        fromGallery: true,
+        allowTruncatedRetry: !isTruncatedRetry,
+      );
     } catch (_) {}
   }
 
@@ -228,17 +294,48 @@ class FileUploadService {
 
   Future<void> _addCameraOrGalleryImages(
     List<XFile> files,
-    ChatInputBarController target,
-  ) async {
+    ChatInputBarController target, {
+    bool fromGallery = false,
+    bool allowTruncatedRetry = false,
+  }) async {
     if (files.isEmpty || !target.isValid) return;
+    final checked = await _completePickedFiles(files);
+    if (checked.droppedTruncated) {
+      _showTruncatedImageMessage();
+      if (checked.complete.isEmpty) {
+        // Nothing usable arrived. From the gallery, reopen the
+        // picker once so the now-finished photo can be re-picked
+        // immediately instead of leaving a dead editor behind.
+        if (fromGallery && allowTruncatedRetry && target.isValid) {
+          await onPickPhotos(isTruncatedRetry: true);
+        }
+        return;
+      }
+    }
+    files = checked.complete;
     if (!PlatformUtils.isMobileTarget || !isImageCropperEnabled()) {
-      _enqueuePickedImages(files, target);
+      unawaited(_enqueuePickedImages(files, target, alreadyChecked: true));
       return;
     }
+    // Projection-profile correction before the editor opens, so
+    // cropping and markup start from an upright page instead of a
+    // sideways one the user would have to rotate by hand first.
+    final dir = await target.uploadDirectory();
+    final uprightFiles = <XFile>[];
+    final rotatedPaths = <String>[];
+    for (final file in files) {
+      if (file.path.isEmpty) {
+        uprightFiles.add(file);
+        continue;
+      }
+      final upright = await ImageCompressor.uprightSidewaysJpeg(file.path, dir);
+      if (upright != file.path) rotatedPaths.add(upright);
+      uprightFiles.add(XFile(upright));
+    }
     final context = getContext();
-    if (!context.mounted) return;
+    if (!context.mounted || !target.isValid) return;
     final selected = {
-      for (final (id, file) in files.indexed)
+      for (final (id, file) in uprightFiles.indexed)
         if (file.path.isNotEmpty) id: EditorImage(id: id, path: file.path),
     };
     if (selected.isEmpty) return;
@@ -248,7 +345,17 @@ class FileUploadService {
         builder: (_) => ImageEditorPage(
           images: selected.values.toList(),
           startInCropMode: true,
-          onRetry: (id) async => selected[id],
+          // Retry only helps if the file was still being written;
+          // hand the editor the same image once it is complete,
+          // and nothing while it is still truncated.
+          onRetry: (id) async {
+            final image = selected[id];
+            if (image == null) return null;
+            final complete = await ImageCompressor.waitForCompleteJpeg(
+              image.path,
+            );
+            return complete ? image : null;
+          },
           onRemove: selected.remove,
           onSave: (documents) async {
             edits = documents;
@@ -256,7 +363,15 @@ class FileUploadService {
         ),
       ),
     );
-    if (confirmed != true || selected.isEmpty || !target.isValid) return;
+    if (confirmed != true || selected.isEmpty || !target.isValid) {
+      // The rotated copies were made for this editing session only.
+      for (final rotated in rotatedPaths) {
+        try {
+          await File(rotated).delete();
+        } catch (_) {}
+      }
+      return;
+    }
     target.enqueueImages(
       [for (final image in selected.values) image.path],
       getImageCompressConfig(),
@@ -329,7 +444,7 @@ class FileUploadService {
         }
       }
       if (images.isEmpty && documents.isEmpty) return;
-      _enqueuePickedImages(images, target);
+      unawaited(_enqueuePickedImages(images, target));
 
       final saved = await _copyPickedFilesKeepingSlots(
         documents,
@@ -368,7 +483,7 @@ class FileUploadService {
           documents.add(f);
         }
       }
-      _enqueuePickedImages(images, target);
+      unawaited(_enqueuePickedImages(images, target));
 
       final saved = await _copyPickedFilesKeepingSlots(
         documents,
